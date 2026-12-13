@@ -821,10 +821,6 @@
         }
       });
 
-      const svgPaths = [];
-      const nodesContainer = document.getElementById("tree-nodes");
-      nodesContainer.innerHTML = "";
-
       function layoutUnit(unit, leftX) {
         const lvl = level.get(unit.primaryId) || 0;
         const y = 40 + lvl * LEVEL_H;
@@ -832,58 +828,14 @@
 
         unit.cards.forEach((cid, i) => {
           const cx = rowStartX + i * (CARD_W + SPOUSE_GAP);
-          nodePositions.set(cid, { x: cx, y });
-          createCardElement(memberMap.get(cid), cx, y);
-        });
-
-        const primaryPos = nodePositions.get(unit.primaryId);
-        unit.cards.slice(1).forEach((sid, idx) => {
-          const sPos = nodePositions.get(sid);
-          const x1 = primaryPos.x + CARD_W;
-          const x2 = sPos.x;
-          const my = primaryPos.y + CARD_H / 2;
-          if (idx === 0) {
-            svgPaths.push(`<line x1="${x1}" y1="${my}" x2="${x2}" y2="${my}" stroke="#C9A24D" stroke-width="2.5" />`);
-          } else {
-            const arcY = primaryPos.y - 14 - idx * 10;
-            svgPaths.push(`<path d="M ${primaryPos.x + CARD_W/2} ${primaryPos.y} L ${primaryPos.x + CARD_W/2} ${arcY} L ${sPos.x + CARD_W/2} ${arcY} L ${sPos.x + CARD_W/2} ${sPos.y}" fill="none" stroke="#C9A24D" stroke-width="2" stroke-dasharray="5,3" />`);
-          }
+          nodePositions.set(cid, { x: cx, y, unit });
         });
 
         let childCursorX = leftX + (unit.width - unit.childrenW) / 2;
-        unit.marriageBranches.forEach((branch, bIdx) => {
-          if (branch.childUnits.length === 0) return;
-
-          const childCenters = [];
+        unit.marriageBranches.forEach(branch => {
           branch.childUnits.forEach(cu => {
             layoutUnit(cu, childCursorX);
-            const cPos = nodePositions.get(cu.primaryId);
-            childCenters.push({ x: cPos.x + CARD_W / 2, y: cPos.y });
             childCursorX += cu.width + SIBLING_GAP;
-          });
-
-          let originX = primaryPos.x + CARD_W / 2;
-          let originY = primaryPos.y + CARD_H;
-          if (branch.spouseId) {
-            const sPos = nodePositions.get(branch.spouseId);
-            if (unit.cards.length === 2) {
-              originX = (primaryPos.x + CARD_W + sPos.x) / 2;
-              originY = primaryPos.y + CARD_H / 2;
-            } else {
-              originX = sPos.x + CARD_W / 2;
-              originY = sPos.y + CARD_H;
-            }
-          }
-
-          const busY = y + CARD_H + 34 + (bIdx * 8);
-          svgPaths.push(`<line x1="${originX}" y1="${originY}" x2="${originX}" y2="${busY}" stroke="#5C3A21" stroke-width="2" />`);
-
-          const minCX = Math.min(originX, ...childCenters.map(c => c.x));
-          const maxCX = Math.max(originX, ...childCenters.map(c => c.x));
-          svgPaths.push(`<line x1="${minCX}" y1="${busY}" x2="${maxCX}" y2="${busY}" stroke="#5C3A21" stroke-width="2" />`);
-
-          childCenters.forEach(c => {
-            svgPaths.push(`<line x1="${c.x}" y1="${busY}" x2="${c.x}" y2="${c.y}" stroke="#5C3A21" stroke-width="2" />`);
           });
         });
       }
@@ -892,6 +844,167 @@
       forest.forEach(u => {
         layoutUnit(u, cursorX);
         cursorX += u.width + 70;
+      });
+
+      // Tự căn đối xứng: nếu 1 cặp vợ chồng có cả 2 bên cha mẹ ở tầng trên,
+      // dịch chuyển nhẹ cụm con vào trung điểm giữa 2 cặp cha mẹ (không đè thẻ khác)
+      const shiftSubtree = (u, dx) => {
+        u.cards.forEach(cid => {
+          const p = nodePositions.get(cid);
+          if (p) p.x += dx;
+        });
+        u.allChildUnits.forEach(cu => shiftSubtree(cu, dx));
+      };
+
+      const hasCollision = (u, dx) => {
+        const movingIds = new Set();
+        const collect = (node) => {
+          node.cards.forEach(id => movingIds.add(id));
+          node.allChildUnits.forEach(collect);
+        };
+        collect(u);
+
+        for (const id of movingIds) {
+          const p = nodePositions.get(id);
+          const nx = p.x + dx;
+          for (const [otherId, op] of nodePositions.entries()) {
+            if (movingIds.has(otherId)) continue;
+            if (Math.abs(op.y - p.y) < 10) {
+              if (nx < op.x + CARD_W + 24 && nx + CARD_W + 24 > op.x) return true;
+            }
+          }
+        }
+        return false;
+      };
+
+      forest.forEach(rootU => {
+        const alignCrossBranch = (u) => {
+          if (u.cards.length === 2) {
+            const [c1, c2] = u.cards;
+            const p1 = parentsOf.get(c1), p2 = parentsOf.get(c2);
+            const hasP1 = (p1.fatherId && nodePositions.has(p1.fatherId)) || (p1.motherId && nodePositions.has(p1.motherId));
+            const hasP2 = (p2.fatherId && nodePositions.has(p2.fatherId)) || (p2.motherId && nodePositions.has(p2.motherId));
+            if (hasP1 && hasP2) {
+              const getParentCenter = (p) => {
+                const xs = [p.fatherId, p.motherId].filter(id => id && nodePositions.has(id)).map(id => nodePositions.get(id).x + CARD_W / 2);
+                return xs.reduce((a, b) => a + b, 0) / xs.length;
+              };
+              const pc1 = getParentCenter(p1);
+              const pc2 = getParentCenter(p2);
+              const pos1 = nodePositions.get(c1);
+              const pos2 = nodePositions.get(c2);
+              // Chống cắt chéo dây: thẻ nào có cha mẹ ở bên trái thì đứng bên trái
+              if ((pc1 < pc2 && pos1.x > pos2.x) || (pc1 > pc2 && pos1.x < pos2.x)) {
+                const tmpX = pos1.x; pos1.x = pos2.x; pos2.x = tmpX;
+              }
+              const targetCenter = (pc1 + pc2) / 2;
+              const currentCenter = (pos1.x + pos2.x + CARD_W) / 2;
+              const dx = targetCenter - currentCenter;
+              if (Math.abs(dx) > 4 && !hasCollision(u, dx)) {
+                shiftSubtree(u, dx);
+              }
+            }
+          }
+          u.allChildUnits.forEach(alignCrossBranch);
+        };
+        alignCrossBranch(rootU);
+      });
+
+      // Render các thẻ thành viên sau khi đã căn đối xứng
+      const nodesContainer = document.getElementById("tree-nodes");
+      nodesContainer.innerHTML = "";
+      nodePositions.forEach((pos, cid) => {
+        createCardElement(memberMap.get(cid), pos.x, pos.y);
+      });
+
+      // Vẽ toàn bộ đường nối mượt mà
+      const svgPaths = [];
+      const drawnSpouses = new Set();
+
+      relationships.forEach(r => {
+        if (r.relation_type !== "spouse") return;
+        const p1 = nodePositions.get(r.person1_id);
+        const p2 = nodePositions.get(r.person2_id);
+        if (!p1 || !p2) return;
+        const pairKey = [r.person1_id, r.person2_id].sort().join("|");
+        if (drawnSpouses.has(pairKey)) return;
+        drawnSpouses.add(pairKey);
+
+        const left = p1.x <= p2.x ? p1 : p2;
+        const right = p1.x <= p2.x ? p2 : p1;
+        const sameRow = Math.abs(left.y - right.y) < 10;
+        const isAdjacent = sameRow && Math.abs((right.x - left.x) - (CARD_W + SPOUSE_GAP)) < 8;
+
+        if (isAdjacent) {
+          const my = left.y + CARD_H / 2;
+          svgPaths.push(`<line x1="${left.x + CARD_W}" y1="${my}" x2="${right.x}" y2="${my}" stroke="#C9A24D" stroke-width="2.5" />`);
+        } else {
+          const arcY = Math.min(left.y, right.y) - 16 - (drawnSpouses.size % 3) * 8;
+          svgPaths.push(`<path d="M ${left.x + CARD_W/2} ${left.y} L ${left.x + CARD_W/2} ${arcY} L ${right.x + CARD_W/2} ${arcY} L ${right.x + CARD_W/2} ${right.y}" fill="none" stroke="#C9A24D" stroke-width="2" stroke-dasharray="5,3" />`);
+        }
+      });
+
+      const parentGroups = new Map();
+      members.forEach(m => {
+        if (!nodePositions.has(m.id)) return;
+        const p = parentsOf.get(m.id);
+        const fId = p.fatherId && nodePositions.has(p.fatherId) ? p.fatherId : null;
+        const mId = p.motherId && nodePositions.has(p.motherId) ? p.motherId : null;
+        if (!fId && !mId) return;
+
+        const key = (fId && mId) ? [fId, mId].sort().join("|") : (fId || mId);
+        if (!parentGroups.has(key)) parentGroups.set(key, { p1Id: fId || mId, p2Id: (fId && mId) ? mId : null, children: [] });
+        if (fId && mId) {
+          parentGroups.get(key).p1Id = fId;
+          parentGroups.get(key).p2Id = mId;
+        }
+        parentGroups.get(key).children.push(m.id);
+      });
+
+      const levelBusIdx = new Map();
+      parentGroups.forEach(group => {
+        const pos1 = nodePositions.get(group.p1Id);
+        const pos2 = group.p2Id ? nodePositions.get(group.p2Id) : null;
+        let originX = pos1.x + CARD_W / 2;
+        let originY = pos1.y + CARD_H;
+        let baseParentY = pos1.y;
+
+        if (pos2) {
+          const left = pos1.x <= pos2.x ? pos1 : pos2;
+          const right = pos1.x <= pos2.x ? pos2 : pos1;
+          baseParentY = Math.max(pos1.y, pos2.y);
+          const isAdjacent = Math.abs(left.y - right.y) < 10 && Math.abs((right.x - left.x) - (CARD_W + SPOUSE_GAP)) < 8;
+          if (isAdjacent) {
+            originX = (left.x + CARD_W + right.x) / 2;
+            originY = left.y + CARD_H / 2;
+          } else {
+            originX = pos2.x + CARD_W / 2;
+            originY = pos2.y + CARD_H;
+          }
+        }
+
+        const lvlKey = Math.round(baseParentY);
+        const idx = levelBusIdx.get(lvlKey) || 0;
+        levelBusIdx.set(lvlKey, idx + 1);
+
+        const busY = baseParentY + CARD_H + 26 + idx * 10;
+        const childPts = group.children.map(cid => {
+          const cp = nodePositions.get(cid);
+          return { x: cp.x + CARD_W / 2, y: cp.y };
+        });
+
+        // Đường nối bo góc mềm mại
+        childPts.forEach(c => {
+          const midY = busY;
+          if (Math.abs(originX - c.x) < 2) {
+            svgPaths.push(`<line x1="${originX}" y1="${originY}" x2="${c.x}" y2="${c.y}" stroke="#5C3A21" stroke-width="2" />`);
+          } else {
+            const r = 8;
+            const dir = c.x > originX ? 1 : -1;
+            const d = `M ${originX} ${originY} L ${originX} ${midY - r} Q ${originX} ${midY} ${originX + dir * r} ${midY} L ${c.x - dir * r} ${midY} Q ${c.x} ${midY} ${c.x} ${midY + r} L ${c.x} ${c.y}`;
+            svgPaths.push(`<path d="${d}" fill="none" stroke="#5C3A21" stroke-width="2" />`);
+          }
+        });
       });
 
       document.getElementById("tree-svg").innerHTML = svgPaths.join("");
