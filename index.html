@@ -739,6 +739,38 @@
         if (!changed) break;
       }
 
+      // Kéo các nhánh tổ tiên ngắn hơn xuống cho khớp thế hệ thông gia (lan truyền từ dưới lên)
+      for (let iter = 0; iter < members.length + 2; iter++) {
+        let changed = false;
+        members.forEach(m => {
+          const kids = [...(childrenOf.get(m.id) || [])];
+          if (kids.length > 0) {
+            const minKidLvl = Math.min(...kids.map(cid => level.get(cid) || 0));
+            const targetLvl = minKidLvl - 1;
+            if ((level.get(m.id) || 0) < targetLvl) {
+              level.set(m.id, targetLvl);
+              changed = true;
+            }
+          }
+        });
+        relationships.forEach(r => {
+          if (r.relation_type === "spouse") {
+            const maxLvl = Math.max(level.get(r.person1_id) || 0, level.get(r.person2_id) || 0);
+            if (level.get(r.person1_id) !== maxLvl || level.get(r.person2_id) !== maxLvl) {
+              level.set(r.person1_id, maxLvl);
+              level.set(r.person2_id, maxLvl);
+              changed = true;
+            }
+          }
+        });
+        if (!changed) break;
+      }
+
+      const minLvl = level.size ? Math.min(...Array.from(level.values())) : 0;
+      if (minLvl !== 0) {
+        level.forEach((v, k) => level.set(k, v - minLvl));
+      }
+
       return { memberMap, parentsOf, spousesOf, childrenOf, level };
     }
 
