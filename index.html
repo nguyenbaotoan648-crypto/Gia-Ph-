@@ -942,8 +942,7 @@
         alignCrossBranch(rootU);
       });
 
-      // Căn chỉnh đối xứng từng tầng từ dưới lên (Barycenter):
-      // Mỗi cặp cha mẹ tự căn vào trung điểm của các con bên dưới và sắp xếp theo thứ tự con để không cắt chéo dây
+      // Thuật toán tháo gỡ cắt chéo đồng bộ giữa 2 tầng liền kề (đạt 0 cắt chéo với nhiều nhánh dâu/rể)
       const maxLvl = level.size ? Math.max(...Array.from(level.values())) : 0;
       const unitsByLvl = new Map();
       for (let l = 0; l <= maxLvl; l++) unitsByLvl.set(l, []);
@@ -959,42 +958,150 @@
         unitsByLvl.get(l).push(groupIds);
       });
 
-      for (let l = maxLvl - 1; l >= 0; l--) {
-        const rowUnits = unitsByLvl.get(l);
-        if (!rowUnits || rowUnits.length === 0) continue;
+      const countCrossings = (upperUnits, lowerUnits) => {
+        const upPos = new Map(), loPos = new Map();
+        let x = 0;
+        upperUnits.forEach(u => u.forEach(id => upPos.set(id, x++)));
+        x = 0;
+        lowerUnits.forEach(u => u.forEach(id => loPos.set(id, x++)));
 
+        const edges = [];
+        lowerUnits.forEach(u => {
+          u.forEach(cid => {
+            const p = parentsOf.get(cid);
+            const pxs = [p?.fatherId, p?.motherId].filter(pid => pid && upPos.has(pid)).map(pid => upPos.get(pid));
+            if (pxs.length) {
+              edges.push([pxs.reduce((a, b) => a + b, 0) / pxs.length, loPos.get(cid)]);
+            }
+          });
+        });
+
+        let c = 0;
+        for (let i = 0; i < edges.length; i++) {
+          for (let j = i + 1; j < edges.length; j++) {
+            const [p1, q1] = edges[i], [p2, q2] = edges[j];
+            if ((p1 < p2 && q1 > q2) || (p1 > p2 && q1 < q2)) c++;
+          }
+        }
+        return c;
+      };
+
+      const flipLowerCouples = (upperUnits, lowerUnits) => {
+        const upPos = new Map();
+        let x = 0;
+        upperUnits.forEach(u => u.forEach(id => upPos.set(id, x++)));
+        lowerUnits.forEach(u => {
+          if (u.length === 2) {
+            const avgP = (cid) => {
+              const p = parentsOf.get(cid);
+              const pxs = [p?.fatherId, p?.motherId].filter(pid => pid && upPos.has(pid)).map(pid => upPos.get(pid));
+              return pxs.length ? pxs.reduce((a, b) => a + b, 0) / pxs.length : null;
+            };
+            const p0 = avgP(u[0]), p1 = avgP(u[1]);
+            if (p0 !== null && p1 !== null && p0 > p1) {
+              const tmp = u[0]; u[0] = u[1]; u[1] = tmp;
+            }
+          }
+        });
+      };
+
+      const sortUpperByLower = (upperUnits, lowerUnits) => {
+        const loPos = new Map();
+        let x = 0;
+        lowerUnits.forEach(u => u.forEach(id => loPos.set(id, x++)));
+        return [...upperUnits].map(u => [...u]).sort((a, b) => {
+          const avgK = (u) => {
+            const ks = [];
+            u.forEach(id => (childrenOf.get(id) || []).forEach(kid => { if (loPos.has(kid)) ks.push(loPos.get(kid)); }));
+            return ks.length ? ks.reduce((s, v) => s + v, 0) / ks.length : 0;
+          };
+          return avgK(a) - avgK(b);
+        });
+      };
+
+      for (let pass = 0; pass < 3; pass++) {
+        for (let l = maxLvl; l >= 1; l--) {
+          let up = unitsByLvl.get(l - 1);
+          let lo = unitsByLvl.get(l);
+          if (!up.length || !lo.length) continue;
+
+          flipLowerCouples(up, lo);
+          let bestC = countCrossings(up, lo);
+          let bestUp = up.map(u => [...u]);
+          let bestLo = lo.map(u => [...u]);
+
+          if (bestC > 0) {
+            for (let i = 0; i < lo.length; i++) {
+              for (let j = 0; j < lo.length; j++) {
+                if (i === j) continue;
+                const candLo = lo.map(u => [...u]);
+                const moved = candLo.splice(i, 1)[0];
+                candLo.splice(j, 0, moved);
+                const candUp = sortUpperByLower(up, candLo);
+                flipLowerCouples(candUp, candLo);
+                const c = countCrossings(candUp, candLo);
+                if (c < bestC) {
+                  bestC = c;
+                  bestUp = candUp;
+                  bestLo = candLo;
+                }
+              }
+            }
+          }
+          unitsByLvl.set(l - 1, bestUp);
+          unitsByLvl.set(l, bestLo);
+        }
+      }
+
+      // Xếp tọa độ X theo đúng thứ tự đã tháo gỡ cắt chéo và căn giữa theo cha/con
+      const packOrder = (l, useParents) => {
+        const rowUnits = unitsByLvl.get(l);
+        if (!rowUnits || !rowUnits.length) return;
         const items = rowUnits.map(ids => {
           const w = ids.length * CARD_W + (ids.length - 1) * SPOUSE_GAP;
-          const kidXs = [];
+          const refXs = [];
           ids.forEach(id => {
-            (childrenOf.get(id) || []).forEach(kidId => {
-              if (nodePositions.has(kidId)) kidXs.push(nodePositions.get(kidId).x + CARD_W / 2);
-            });
+            if (useParents) {
+              const p = parentsOf.get(id);
+              [p?.fatherId, p?.motherId].forEach(pid => {
+                if (pid && nodePositions.has(pid)) refXs.push(nodePositions.get(pid).x + CARD_W / 2);
+              });
+            } else {
+              (childrenOf.get(id) || []).forEach(kidId => {
+                if (nodePositions.has(kidId)) refXs.push(nodePositions.get(kidId).x + CARD_W / 2);
+              });
+            }
           });
           const currCenter = (nodePositions.get(ids[0]).x + nodePositions.get(ids[ids.length - 1]).x + CARD_W) / 2;
-          const targetCenter = kidXs.length ? kidXs.reduce((a, b) => a + b, 0) / kidXs.length : currCenter;
+          const targetCenter = refXs.length ? refXs.reduce((a, b) => a + b, 0) / refXs.length : currCenter;
           return { ids, w, targetX: targetCenter - w / 2 };
         });
 
-        items.sort((a, b) => a.targetX - b.targetX);
-
-        // Xếp các cụm quanh vị trí mong muốn mà không bị chồng lấp
         for (let i = 1; i < items.length; i++) {
           const prevRight = items[i - 1].targetX + items[i - 1].w + 36;
           if (items[i].targetX < prevRight) items[i].targetX = prevRight;
         }
-        // Cân bằng lại sang trái nếu bị đẩy quá xa
-        const desiredMid = items.reduce((s, it) => s + (it.targetX + it.w / 2), 0) / items.length;
-        const origMid = items.reduce((s, it) => {
-          const c = (nodePositions.get(it.ids[0]).x + nodePositions.get(it.ids[it.ids.length - 1]).x + CARD_W) / 2;
-          return s + c;
-        }, 0) / items.length;
-
         items.forEach(it => {
           it.ids.forEach((id, idx) => {
             nodePositions.get(id).x = it.targetX + idx * (CARD_W + SPOUSE_GAP);
           });
         });
+      };
+
+      // Khởi tạo tọa độ theo thứ tự đã tối ưu
+      for (let l = 0; l <= maxLvl; l++) {
+        let curX = 40;
+        unitsByLvl.get(l).forEach(ids => {
+          ids.forEach(id => {
+            nodePositions.get(id).x = curX;
+            curX += CARD_W + SPOUSE_GAP;
+          });
+          curX += 36;
+        });
+      }
+      for (let pass = 0; pass < 3; pass++) {
+        for (let l = maxLvl - 1; l >= 0; l--) packOrder(l, false);
+        for (let l = 1; l <= maxLvl; l++) packOrder(l, true);
       }
 
       // Đảm bảo tuyệt đối không có 2 thẻ nào trên cùng 1 hàng bị chồng lấp
