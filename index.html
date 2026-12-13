@@ -942,6 +942,76 @@
         alignCrossBranch(rootU);
       });
 
+      // Căn chỉnh đối xứng từng tầng từ dưới lên (Barycenter):
+      // Mỗi cặp cha mẹ tự căn vào trung điểm của các con bên dưới và sắp xếp theo thứ tự con để không cắt chéo dây
+      const maxLvl = level.size ? Math.max(...Array.from(level.values())) : 0;
+      const unitsByLvl = new Map();
+      for (let l = 0; l <= maxLvl; l++) unitsByLvl.set(l, []);
+
+      const groupedCards = new Set();
+      nodePositions.forEach((pos, cid) => {
+        if (groupedCards.has(cid)) return;
+        const l = level.get(cid) || 0;
+        const rowSpouses = (spousesOf.get(cid) || []).filter(sid => !groupedCards.has(sid) && (level.get(sid) || 0) === l);
+        const groupIds = [cid, ...rowSpouses];
+        groupIds.sort((a, b) => nodePositions.get(a).x - nodePositions.get(b).x);
+        groupIds.forEach(id => groupedCards.add(id));
+        unitsByLvl.get(l).push(groupIds);
+      });
+
+      for (let l = maxLvl - 1; l >= 0; l--) {
+        const rowUnits = unitsByLvl.get(l);
+        if (!rowUnits || rowUnits.length === 0) continue;
+
+        const items = rowUnits.map(ids => {
+          const w = ids.length * CARD_W + (ids.length - 1) * SPOUSE_GAP;
+          const kidXs = [];
+          ids.forEach(id => {
+            (childrenOf.get(id) || []).forEach(kidId => {
+              if (nodePositions.has(kidId)) kidXs.push(nodePositions.get(kidId).x + CARD_W / 2);
+            });
+          });
+          const currCenter = (nodePositions.get(ids[0]).x + nodePositions.get(ids[ids.length - 1]).x + CARD_W) / 2;
+          const targetCenter = kidXs.length ? kidXs.reduce((a, b) => a + b, 0) / kidXs.length : currCenter;
+          return { ids, w, targetX: targetCenter - w / 2 };
+        });
+
+        items.sort((a, b) => a.targetX - b.targetX);
+
+        // Xếp các cụm quanh vị trí mong muốn mà không bị chồng lấp
+        for (let i = 1; i < items.length; i++) {
+          const prevRight = items[i - 1].targetX + items[i - 1].w + 36;
+          if (items[i].targetX < prevRight) items[i].targetX = prevRight;
+        }
+        // Cân bằng lại sang trái nếu bị đẩy quá xa
+        const desiredMid = items.reduce((s, it) => s + (it.targetX + it.w / 2), 0) / items.length;
+        const origMid = items.reduce((s, it) => {
+          const c = (nodePositions.get(it.ids[0]).x + nodePositions.get(it.ids[it.ids.length - 1]).x + CARD_W) / 2;
+          return s + c;
+        }, 0) / items.length;
+
+        items.forEach(it => {
+          it.ids.forEach((id, idx) => {
+            nodePositions.get(id).x = it.targetX + idx * (CARD_W + SPOUSE_GAP);
+          });
+        });
+      }
+
+      // Đảm bảo tuyệt đối không có 2 thẻ nào trên cùng 1 hàng bị chồng lấp
+      const rowsByY = new Map();
+      nodePositions.forEach((pos, cid) => {
+        const yKey = Math.round(pos.y);
+        if (!rowsByY.has(yKey)) rowsByY.set(yKey, []);
+        rowsByY.get(yKey).push({ cid, pos });
+      });
+      rowsByY.forEach(row => {
+        row.sort((a, b) => a.pos.x - b.pos.x);
+        for (let i = 1; i < row.length; i++) {
+          const minX = row[i - 1].pos.x + CARD_W + 24;
+          if (row[i].pos.x < minX) row[i].pos.x = minX;
+        }
+      });
+
       // Render các thẻ thành viên sau khi đã căn đối xứng
       const nodesContainer = document.getElementById("tree-nodes");
       nodesContainer.innerHTML = "";
